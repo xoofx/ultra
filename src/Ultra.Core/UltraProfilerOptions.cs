@@ -152,6 +152,11 @@ public class UltraProfilerOptions
     /// </summary>
     public bool LockContention { get; set; }
 
+    /// <summary>Gets or sets whether to collect CUDA kernel and memory copy intervals with NVIDIA Nsight Systems
+    /// when launching one Windows or Linux application. Missing prerequisites and CUDA report errors allow CPU profiling to continue.
+    /// Keeping the CPU trace also keeps the Nsight report and CUDA activity file for later conversion.</summary>
+    public bool Cuda { get; set; }
+
     /// <summary>
     /// Gets or sets a value indicating whether a GC heap snapshot of each .NET process is taken at the end of the profiling (see
     /// <see cref="UltraHeapSnapshot"/>): the live objects by retention path, as the <c>[heap]</c> and <c>[heap objects]</c> tracks.

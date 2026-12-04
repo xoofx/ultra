@@ -325,7 +325,7 @@ internal static class UltraElevation
             }
 
             var process = new Process { StartInfo = startInfo };
-            if (consoleMode == UltraProfilerConsoleMode.Silent)
+            if (consoleMode == UltraProfilerConsoleMode.Silent || request.Hidden)
             {
                 startInfo.UseShellExecute = true;
                 startInfo.CreateNoWindow = true;
@@ -397,6 +397,7 @@ internal sealed class UltraElevationChild(string channelDirectory, int parentPro
         var request = new UltraLaunchRequest
         {
             FileName = startInfo.FileName,
+            Hidden = startInfo.WindowStyle == ProcessWindowStyle.Hidden,
             Arguments = startInfo.ArgumentList.ToList(),
             WorkingDirectory = string.IsNullOrEmpty(startInfo.WorkingDirectory) ? Environment.CurrentDirectory : startInfo.WorkingDirectory,
         };
@@ -450,6 +451,8 @@ internal sealed class UltraElevationRequest
 
 internal sealed class UltraLaunchRequest
 {
+    public bool Hidden { get; set; }
+
     public string FileName { get; set; } = string.Empty;
 
     public List<string> Arguments { get; set; } = new();

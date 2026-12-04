@@ -74,6 +74,7 @@ internal static class Program
                 { "pmc-frequency=", $"Linux only: the samples per second per CPU the kernel aims at for a --pmc counter given without a period. Default is {options.HardwareCounterFrequency}.", (int v) => options.HardwareCounterFrequency = v },
                 { "pmc-stacks", "Windows only: record the call stack of each --pmc sample, for the callers of a counter in the Firefox Profiler. Without it a counter sample is the code address where the counter fired: the same counters per function, for a fraction of the trace size, of the conversion time and of the counter interrupts' cost in the profiled app. Linux records the call chain of every sample.", v => options.HardwareCounterStacks = v is not null },
                 { "paused", "Launch the profiler paused and wait for SPACE or ENTER keys to be pressed.", v => options.Paused = v is not null },
+                { "cuda", "Windows and Linux, launch only: show CUDA kernels and memory copies on GPU stream tracks using NVIDIA Nsight Systems. If CUDA capture is unavailable or report processing fails, keep the CPU profile.", v => options.Cuda = v is not null },
                 { "delay=", $"Starts profiling after a specific delay (seconds). Default is {options.DelayInSeconds}s.", (double delay) => options.DelayInSeconds = delay },
                 { "duration=", $"Run the profiler for a maximum duration (seconds). Default is {options.DurationInSeconds}s", (double duration) => options.DurationInSeconds = duration },
                 { "keep-merged-etl-file", "Keep the merged ETL file. Without it (and without --nofilter) the ETL files are not merged: the profile is converted from the unmerged files directly.", v => options.KeepMergedEtl = v is not null },
@@ -123,7 +124,7 @@ internal static class Program
                 { "symbol-timeout=", SymbolTimeoutHelp(options), (double v) => options.SymbolServerTimeoutInSeconds = v },
                 { "nofilter","ETL only: convert the full ETL file. By default only the CPU samples, stacks and context switches of the --pid process(es) are converted, which is much faster on a busy machine; that filtered .etlx file is kept next to the ETL file and reused.", v => options.FastFilter = v is null },
                 { "result-file=", "Write a JSON summary to {FILE} when the command ends (see `ultra profile --help`).", v => resultFile = v },
-                { "<>", "The trace file(s) to convert" },
+                { "<>", "The trace files to convert. Include the matching .cuda.jsonl file to restore CUDA tracks." },
                 async (_, arguments) => await ConvertAsync(arguments, options, pidList, verbose, resultFile)
             },
             new Command("report", "Print a text report of a Firefox Profiler json file written by ultra: the CPU per thread, the top functions, the hardware counters per function, the GC (collections, pauses, heap) and the allocations per thread and type, and with --detailed the call trees. Streams the file: fine for a trace of hundreds of MB.")
@@ -266,6 +267,27 @@ internal static class Program
                 return Fail(result, output, "Missing pid or executable name");
             }
 
+            // Add the pid passed as options
+            options.ProcessIds.AddRange(pidList);
+
+            if (arguments.Length == 1 && arguments[0].Length > 0 && arguments[0].All(c => char.IsAsciiDigit(c) || c == ','))
+            {
+                var pids = new List<int>();
+                AddPids(pids, arguments[0]);
+                options.ProcessIds.AddRange(pids.Except(options.ProcessIds).ToList());
+            }
+            else if (arguments.Length > 0)
+            {
+                options.ProgramPath = arguments[0];
+                options.Arguments.AddRange(arguments.AsSpan().Slice(1));
+            }
+
+            if (options.Cuda)
+            {
+                try { UltraCudaCapture.ValidateLaunch(options); }
+                catch (ArgumentException ex) { return Fail(result, output, ex.Message); }
+            }
+
             if (options.HardwareCounters.Count > 0 && !OperatingSystem.IsLinux() && !OperatingSystem.IsWindows())
             {
                 return Fail(result, output, "--pmc (hardware counters) is only supported on Linux and Windows");
@@ -309,21 +331,6 @@ internal static class Program
                 return Fail(result, output, OperatingSystem.IsWindows()
                     ? $"{UltraProfiler.ElevationRequirement}: run from an elevated prompt, or add --elevate to ask for it with a UAC prompt"
                     : UltraProfiler.ElevationRequirement);
-            }
-
-            // Add the pid passed as options
-            options.ProcessIds.AddRange(pidList);
-
-            if (arguments.Length == 1 && arguments[0].Length > 0 && arguments[0].All(c => char.IsAsciiDigit(c) || c == ','))
-            {
-                var pids = new List<int>();
-                AddPids(pids, arguments[0]);
-                options.ProcessIds.AddRange(pids.Except(options.ProcessIds).ToList());
-            }
-            else if (arguments.Length > 0)
-            {
-                options.ProgramPath = arguments[0];
-                options.Arguments.AddRange(arguments.AsSpan().Slice(1));
             }
 
             if (child is not null)
