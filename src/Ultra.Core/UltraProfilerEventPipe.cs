@@ -89,7 +89,7 @@ internal sealed class UltraProfilerEventPipe : UltraProfiler
 
             FinishFileToConvert = () => Task.FromResult(profilerState?.GetGeneratedTraceFiles() ?? []),
 
-            OnFinalCleanup = () =>
+            OnFinalCleanup = _ =>
             {
                 if (!ultraProfilerOptions.KeepMergedEtl && profilerState is not null)
                 {

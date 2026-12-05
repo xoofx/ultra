@@ -52,6 +52,32 @@ $ ultra.exe profile --pid 12594,13320
 
 > ⚠️ You will need to press only once `CTRL+C` to stop the profiling - or if the application is closed.
 
+## CUDA on Windows and Linux
+
+On Windows, install NVIDIA Nsight Systems in its standard location and launch the CUDA application with Ultra:
+
+```console
+ultra profile --cuda --elevate -- MyCudaApp.exe
+```
+
+On Linux, make the Nsight Systems CLI (`nsys`) available on the PATH used by Ultra. The usual Linux perf permissions apply. For example, on a machine configured for unprivileged perf capture:
+
+```console
+ultra profile --cuda -- dotnet MyCudaApp.dll
+```
+
+Open the resulting `.json.gz` in Firefox Profiler. Each active GPU stream has a track grouped by device and CUDA context. Select a kernel or copy in the Marker Chart to see its execution interval. Copies include their direction and byte count. The CPU tracks show .NET stacks over the same time window.
+
+CUDA capture applies to one launched executable. It requires a CUDA-capable GPU and Nsight Systems with SQLite and, on Windows, its bundled Python. Linux can also use `sqlite3` on PATH. If a prerequisite is missing or Nsight fails to produce or export the report, Ultra warns and writes the CPU profile for the target PID. A target that cannot start produces a launch error. The duration limit and stop control apply to both timelines.
+
+On Windows, Ultra starts the CUDA target without opening a separate console window. In raw and live console modes, Ultra forwards the application's standard output and error separately from Nsight's own messages. With Nsight Systems 2026.5.2 on Windows, some short-lived processes can finish without their console output reaching Ultra.
+
+The Firefox profile contains the GPU tracks. To keep the inputs for later analysis, use `--keep-merged-etl-file` or `--keep-intermediate-etl-files`. Both keep the native `.nsys-rep` and the target's clipped GPU intervals in `.cuda.jsonl` beside the profile. The intermediate-files option also keeps the SQLite export. A CPU trace alone converts to a CPU profile. To restore the GPU tracks, pass the matching activity file alongside the CPU trace, for example:
+
+```sh
+ultra convert --pid 1234 capture.etl capture.cuda.jsonl
+```
+
 ## Linux
 
 On Linux, ultra records the CPU samples, call stacks and context switches with the kernel's perf events
@@ -302,6 +328,8 @@ Usage: ultra profile [Options] <pid | -- execName arg0 arg1...>
                                conversion time and of the counter interrupts' cost in the profiled app. Linux records
                                the call chain of every sample.
       --paused               Launch the profiler paused and wait for SPACE or ENTER keys to be pressed.
+      --cuda                 Windows and Linux, launch only: show CUDA kernels and memory copies on GPU stream tracks using NVIDIA
+                               Nsight Systems. If CUDA capture is unavailable or report processing fails, keep the CPU profile.
       --delay=VALUE          Starts profiling after a specific delay (seconds). Default is 0s.
       --duration=VALUE       Run the profiler for a maximum duration (seconds). Default is 120s
       --keep-merged-etl-file Keep the merged ETL file. Without it (and without --nofilter) the ETL files are not merged:
@@ -374,7 +402,7 @@ nettrace> <file1_clr.nettrace>]
                                switches of the --pid process(es) are converted, which is much faster on a busy machine;
                                that filtered .etlx file is kept next to the ETL file and reused.
       --result-file=FILE     Write a JSON summary to FILE when the command ends (see `ultra profile --help`).
-  [args]...                  The trace file(s) to convert
+  [args]...                  The trace files to convert. Include the matching .cuda.jsonl file to restore CUDA tracks.
 ```
 
 ### Report
@@ -385,7 +413,7 @@ A text summary of a trace, for a quick look or for a tool that cannot load a big
 Usage: ultra report [Options] <profile.json.gz>
 
   -h, -?, --help             Show this message and exit
-      --top=VALUE            How many threads and functions to list. Default is 12.
+      --top=VALUE            How many threads, functions and CUDA kernels to list. Default is 12.
       --offsets              Also the hot code offsets of the top 3 functions, --top rows each: where in the code of a
                                function the samples are.
       --thread=TEXT          Only the threads whose name contains TEXT.
@@ -413,6 +441,8 @@ Usage: ultra report [Options] <profile.json.gz>
 ```
 
 It prints the CPU time of each thread and its share of the process, the top leaf functions over all threads, and for each hardware counter of `--pmc` its events per function. The `[counter]` tracks are reported apart from the CPU threads: a plain sum over all the threads of the file would count them as CPU time.
+
+For profiles with CUDA tracks, the report ranks kernels by summed GPU execution time across the selected streams. Each row gives the duration in milliseconds, its share of all selected kernel time, and the number of launches. Concurrent launches each contribute their full duration. Memory copies are excluded. Use `--thread "stream 7"` to select a stream by name, or `--start-ms` and `--end-ms` to select launches by their start time.
 
 `--offsets` adds, for the top 3 functions, where in their code the samples are: the frame addresses of the profile. A .NET method runs in several code versions (Tier0, the OSR version of a hot loop entered from Tier0, Tier1, the instrumented versions of dynamic PGO, ReadyToRun), each a block of code of its own. For a profile written by this version, the frame address of JIT'd code is the offset from the start of its code version (the offsets of a `DOTNET_JitDisasm` listing, the same in every run of the same build). This holds on Windows, Linux and macOS. On Windows, the methods compiled before the profiling started (most of the hot code of an app profiled while running) are only described by the CLR rundown at the end of the trace. TraceLog reads the rundown to name the code addresses but does not write it to the ETLX, so the fast filter keeps the code versions it reads in a `.codeversions` file next to the filtered ETLX. With `--nofilter`, those methods keep their offset into the module, without a version. The frame's `implementation` column carries the version: `Tier0`, `Tier0-instr`, `Tier1`, `Tier1-instr`, `OSR`, `FullOpts`, `MinOpt` or `R2R`. The framework's precompiled methods report no tier, and .NET code inside a module image can only be precompiled, so it is labeled `R2R`. On Windows it keeps its offset in the image; on Linux and macOS it gets the offset in the method's code. The report then lists the offsets per version, with the share of the function's samples each version ran:
 

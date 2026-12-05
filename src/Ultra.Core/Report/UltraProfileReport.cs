@@ -16,7 +16,7 @@ namespace Ultra.Core.Report;
 /// leaf functions over all threads, the hot code offsets of the top functions, the events of each hardware counter track per
 /// function, and the .NET GC: the collections and runtime suspensions, the GC heap, and the sampled allocations per thread and
 /// type (from the GC markers of the threads). The <c>[counter]</c> tracks of <c>--pmc</c> are reported apart from the CPU threads
-/// (a sum over all threads would count them as CPU).
+/// (a sum over all threads would count them as CPU). CUDA stream markers supply the total GPU duration and launch count per kernel.
 /// </summary>
 /// <remarks>
 /// The profile is streamed thread by thread: one thread inflates the gzip and cuts the JSON into complete thread objects, workers
@@ -29,7 +29,7 @@ public sealed partial class UltraProfileReport
     /// <summary>
     /// Creates a report.
     /// </summary>
-    /// <param name="top">How many threads and functions to list.</param>
+    /// <param name="top">How many threads, functions and CUDA kernels to list.</param>
     /// <param name="codeOffsets">Also the hot code offsets of the top 3 functions (the frame addresses: offsets in the function's code).</param>
     /// <param name="threadFilter">Only the threads whose name contains this, when given.</param>
     /// <param name="workers">The parsing threads (default: half the processors).</param>
@@ -63,7 +63,7 @@ public sealed partial class UltraProfileReport
         }
     }
 
-    /// <summary>How many threads and functions to list.</summary>
+    /// <summary>How many threads, functions and CUDA kernels to list.</summary>
     public int Top { get; }
 
     /// <summary>Whether the hot code offsets of the top functions are listed.</summary>
@@ -175,6 +175,7 @@ public sealed partial class UltraProfileReport
         Dictionary<string, long> CpuLeaf,
         Dictionary<string, (int Tracks, long Samples, long Events)> Counters,
         int Threads,
+        int CudaStreams,
         double TotalCpuMs)
     {
         /// <summary>The CPU threads, the busiest first.</summary>
@@ -195,7 +196,7 @@ public sealed partial class UltraProfileReport
                 counters[k] = (c.Tracks + v.Tracks, c.Samples + v.Samples, c.Events + v.Events);
             }
         }
-        var totals = new Totals(cpuThreads, cpuLeaf, counters, tallies.Sum(t => t.Threads), cpuThreads.Sum(x => x.CpuMs));
+        var totals = new Totals(cpuThreads, cpuLeaf, counters, tallies.Sum(t => t.Threads), tallies.Sum(t => t.CudaStreams), cpuThreads.Sum(x => x.CpuMs));
 
         if (Compact)
         {
@@ -207,12 +208,13 @@ public sealed partial class UltraProfileReport
             PrintText(meta, totals, tallies, o);
         }
 
+        if (totals.CudaStreams > 0) PrintCudaKernels(tallies, o);
         if (Detailed) PrintTrees(totals, tallies, o);
     }
 
     private void PrintText(ProfileMeta meta, Totals totals, Tally[] tallies, TextWriter o)
     {
-        var (cpuThreads, cpuLeaf, counters, threads, totalCpu) = totals;
+        var (cpuThreads, cpuLeaf, counters, threads, cudaStreams, totalCpu) = totals;
         var duration = DurationMs(meta);
 
         // The report is read by tools and agents (`ultra report`, MCP): the same numbers whatever the culture of the machine
@@ -222,7 +224,7 @@ public sealed partial class UltraProfileReport
         if (Window is { } window) Line($"window={window} ({duration / 1000:F1} s): only the samples and markers in it, the GC heap snapshot is whole");
         o.WriteLine();
         var counterTracks = string.Join(", ", counters.OrderBy(x => x.Key).Select(x => FormattableString.Invariant($"{x.Key}: {x.Value.Tracks}")));
-        Line($"{threads} threads in the file{(ThreadFilter != null ? FormattableString.Invariant($", those whose name contains \"{ThreadFilter}\"") : "")}: {cpuThreads.Count} CPU threads and {counters.Values.Sum(x => x.Tracks)} counter tracks{(counters.Count > 0 ? $" ({counterTracks})" : "")}");
+        Line($"{threads} threads in the file{(ThreadFilter != null ? FormattableString.Invariant($", those whose name contains \"{ThreadFilter}\"") : "")}: {cpuThreads.Count} CPU threads and {counters.Values.Sum(x => x.Tracks)} counter tracks{(counters.Count > 0 ? $" ({counterTracks})" : "")}{(cudaStreams > 0 ? ", " + Count(cudaStreams, "CUDA stream") : "")}");
         Line($"CPU: {totalCpu / 1000:F1} s over {duration / 1000:F1} s = {totalCpu / Math.Max(1, duration):F2} cores busy on average, {cpuThreads.Sum(x => (long)x.Samples):N0} samples");
         o.WriteLine("per thread (samples, CPU ms, share of the process CPU):");
         var rows = totals.ThreadsByCpu;
@@ -490,6 +492,7 @@ public sealed partial class UltraProfileReport
         public static void Parse(ReadOnlySpan<byte> json, Tally tally)
         {
             string name = "";
+            bool isCudaStream = false;
             string[]? strings = null;
             int[]? frameFunc = null, frameAddress = null, frameCategory = null, frameTier = null, stackFrame = null, stackPrefix = null, funcName = null, sampleStack = null;
             int frameTierCount = 0;
@@ -506,6 +509,11 @@ public sealed partial class UltraProfileReport
                 {
                     reader.Read();
                     name = reader.GetString() ?? "";
+                }
+                else if (reader.ValueTextEquals("tid"u8))
+                {
+                    reader.Read();
+                    isCudaStream = reader.TokenType == JsonTokenType.String && reader.GetString()!.StartsWith(UltraCudaTrace.StreamTidPrefix, StringComparison.Ordinal);
                 }
                 else if (reader.ValueTextEquals("stringArray"u8)) strings = ReadStrings(ref reader);
                 else if (reader.ValueTextEquals("frameTable"u8))
@@ -555,6 +563,11 @@ public sealed partial class UltraProfileReport
 
             try
             {
+                if (isCudaStream)
+                {
+                    tally.AddCudaStream(name, strings ?? [], markers);
+                    return;
+                }
                 if (markers != null)
                 {
                     // The code a lock wait was in: from its stack, the first frame outside the lock code

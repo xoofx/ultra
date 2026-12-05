@@ -21,6 +21,8 @@ public abstract class UltraProfiler : IDisposable
     private protected bool StopRequested;
     private protected readonly Stopwatch ProfilerClock;
     private protected TimeSpan LastTimeProgress;
+    // On Linux, perf can start after Nsight has published the application's pid, just before exec.
+    private protected bool TargetWaitingForExec { get; private set; }
     private readonly CancellationTokenSource _cancellationTokenSource;
     private bool _disposed;
 
@@ -147,6 +149,12 @@ public abstract class UltraProfiler : IDisposable
     /// <exception cref="InvalidOperationException">Thrown when a cancel request is received.</exception>
     public async Task<List<string>> Run(UltraProfilerOptions ultraProfilerOptions)
     {
+        await using var cuda = ultraProfilerOptions.Cuda ? UltraCudaCapture.TryCreate(ultraProfilerOptions) : null;
+        return await Run(ultraProfilerOptions, cuda).ConfigureAwait(false);
+    }
+
+    internal async Task<List<string>> Run(UltraProfilerOptions ultraProfilerOptions, UltraCudaCapture? cuda)
+    {
         if (ultraProfilerOptions.Paused && ultraProfilerOptions.ShouldStartProfiling is null)
         {
             throw new ArgumentException("ShouldStartProfiling is required when Paused is set to true");
@@ -203,6 +211,7 @@ public abstract class UltraProfiler : IDisposable
             processName = Path.GetFileNameWithoutExtension(ultraProfilerOptions.ProgramPath);
         }
 
+        TargetWaitingForExec = cuda is not null && OperatingSystem.IsLinux() && ultraProfilerOptions.DelayInSeconds == 0 && !ultraProfilerOptions.Paused;
         var currentTime = DateTime.Now;
         var baseName = processName != null ? $"ultra_{processName}_{currentTime:yyyy-MM-dd_HH_mm_ss}" : $"ultra_{currentTime:yyyy-MM-dd_HH_mm_ss}";
 
@@ -217,34 +226,52 @@ public abstract class UltraProfiler : IDisposable
 
         var runner = CreateRunner(ultraProfilerOptions, processList, baseName, singleProcess);
         var heapSnapshotFiles = new List<string>();
+        DateTime captureStart, captureEnd;
         try
         {
             await runner.OnStart();
             {
-                var startTheRequestedProgramIfRequired = async () =>
+                async Task<bool> StartRequestedProgram(bool deferCpuLaunch = false)
                 {
                     // Start a command line process if needed
                     if (ultraProfilerOptions.ProgramPath is not null)
                     {
-                        var processState = await StartProcess(runner, ultraProfilerOptions);
+                        ProcessState processState;
+                        try
+                        {
+                            processState = await StartProcess(runner, ultraProfilerOptions, cuda);
+                        }
+                        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException)
+                            && !CancelRequested && cuda is not null)
+                        {
+                            if (!cuda.TryWithdrawLaunch()) throw;
+                            (ultraProfilerOptions.LogWarning ?? ultraProfilerOptions.LogProgress)?.Invoke($"--cuda: {ex.Message} Starting the target with CPU profiling.");
+                            await cuda.DisposeAsync().ConfigureAwait(false);
+                            cuda = null;
+                            TargetWaitingForExec = false;
+                            if (deferCpuLaunch) return false;
+                            processState = await StartProcess(runner, ultraProfilerOptions, null);
+                        }
                         processList.Add(processState.Process);
                         // Append the pid for a single process that we are attaching to
                         if (singleProcess is null)
                         {
-                            baseName = $"{baseName}_pid_{processState.Process.Id}";
+                            baseName = $"{baseName}_pid_{cuda?.TargetPid ?? processState.Process.Id}";
                             runner.BaseFileName = baseName;
                         }
 
                         singleProcess ??= processState.Process;
                     }
-                };
+                    return true;
+                }
 
                 // If we have a delay, or we are asked to start paused, we start the process before the profiling starts
                 // On macOS we always need to start the program before enabling profiling
-                bool hasExplicitProgramHasStarted = ultraProfilerOptions.DelayInSeconds != 0.0 || ultraProfilerOptions.Paused || OperatingSystem.IsMacOS();
+                bool hasExplicitProgramHasStarted = ultraProfilerOptions.DelayInSeconds != 0.0 || ultraProfilerOptions.Paused || OperatingSystem.IsMacOS() || TargetWaitingForExec;
                 if (hasExplicitProgramHasStarted)
                 {
-                    await startTheRequestedProgramIfRequired();
+                    hasExplicitProgramHasStarted = await StartRequestedProgram(deferCpuLaunch: TargetWaitingForExec);
+                    if (!TargetWaitingForExec) cuda?.ReleaseTarget();
                 }
 
                 // Wait for the process to start
@@ -262,16 +289,25 @@ public abstract class UltraProfiler : IDisposable
                 }
 
                 await EnableProfiling(runner, ultraProfilerOptions);
+                captureStart = DateTime.UtcNow;
+                if (TargetWaitingForExec)
+                {
+                    cuda?.ReleaseTarget();
+                    TargetWaitingForExec = false;
+                }
 
                 // If we haven't started the program yet, we start it now (for explicit program path)
                 if (!hasExplicitProgramHasStarted)
                 {
-                    await startTheRequestedProgramIfRequired();
+                    await StartRequestedProgram();
                 }
 
+                string DescribeProcess(Process process) => cuda is null
+                    ? $"Process {(process == singleProcess ? processName : process.ProcessName)} ({process.Id})"
+                    : $"{processName} ({cuda.TargetPid}) with Nsight Systems";
                 foreach (var process in processList)
                 {
-                    ultraProfilerOptions.LogProgress?.Invoke($"Start Profiling Process {process.ProcessName} ({process.Id})");
+                    ultraProfilerOptions.LogProgress?.Invoke($"Start Profiling {DescribeProcess(process)}");
                 }
 
                 // Collect the data until all processes have exited or there is a cancel request
@@ -290,7 +326,7 @@ public abstract class UltraProfiler : IDisposable
                         var totalFileNameLength = runner.OnProfiling();
 
                         ultraProfilerOptions.LogStepProgress?.Invoke(singleProcess is not null
-                            ? $"Profiling Process {singleProcess.ProcessName} ({singleProcess.Id}) - {(int)ProfilerClock.Elapsed.TotalSeconds}s - {ByteSize.FromBytes(totalFileNameLength)}"
+                            ? $"Profiling {DescribeProcess(singleProcess)} - {(int)ProfilerClock.Elapsed.TotalSeconds}s - {ByteSize.FromBytes(totalFileNameLength)}"
                             : $"Profiling {processList.Count} Processes - {(int)ProfilerClock.Elapsed.TotalSeconds}s - {ByteSize.FromBytes(totalFileNameLength)}");
                         LastTimeProgress = ProfilerClock.Elapsed;
                     }
@@ -299,9 +335,9 @@ public abstract class UltraProfiler : IDisposable
 
                     foreach (var process in processList)
                     {
-                        if (process.HasExited && exitedProcessList.Add(process))
+                        if (process.HasExited && (cuda is null || cuda.LauncherExited) && exitedProcessList.Add(process))
                         {
-                            ultraProfilerOptions.LogProgress?.Invoke($"Process {process.ProcessName} ({process.Id}) has exited");
+                            ultraProfilerOptions.LogProgress?.Invoke(cuda is null ? $"{DescribeProcess(process)} has exited" : "Nsight Systems has finished recording");
                         }
                     }
 
@@ -314,22 +350,8 @@ public abstract class UltraProfiler : IDisposable
 
                 ultraProfilerOptions.LogProgress?.Invoke(singleProcess is not null ? $"End Profiling Process" : $"End Profiling {processList.Count} Processes");
 
+                captureEnd = DateTime.UtcNow;
                 await runner.OnStop();
-
-                // After the profiling sessions stopped: the induced GC and the heap walk are not in the profile
-                if (ultraProfilerOptions.HeapSnapshot && !StopRequested)
-                {
-                    foreach (var process in processList)
-                    {
-                        // ..._pid_{pid}_heap.nettrace: the pid is the number before the postfix
-                        var pidPostfix = $"_pid_{process.Id}";
-                        var heapFile = $"{runner.BaseFileName}{(runner.BaseFileName.EndsWith(pidPostfix, StringComparison.Ordinal) ? "" : pidPostfix)}{UltraHeapSnapshot.FilePostfix}";
-                        if (await UltraHeapSnapshot.TakeAsync(process, heapFile, ultraProfilerOptions, CancellationToken))
-                        {
-                            heapSnapshotFiles.Add(heapFile);
-                        }
-                    }
-                }
             }
         }
         catch
@@ -348,6 +370,27 @@ public abstract class UltraProfiler : IDisposable
             throw new InvalidOperationException("CTRL+C requested");
         }
 
+        // CPU capture has succeeded. Optional report processing cannot invoke the runner's capture-error cleanup.
+        var cudaTrace = cuda is null ? null : await cuda.FinishAsync(captureStart, captureEnd, baseName, CancellationToken).ConfigureAwait(false);
+
+        // After the profiling sessions stopped: the induced GC and the heap walk are not in the profile
+        if (ultraProfilerOptions.HeapSnapshot && !StopRequested)
+        {
+            // The monitored process for CUDA was nsys. The heap walk belongs to its target.
+            using var cudaTarget = cuda?.OpenLiveTarget(captureEnd);
+            List<Process> heapTargets = cuda is null ? processList : cudaTarget is null ? [] : [cudaTarget];
+            foreach (var process in heapTargets)
+            {
+                // ..._pid_{pid}_heap.nettrace: the pid is the number before the postfix
+                var pidPostfix = $"_pid_{process.Id}";
+                var heapFile = $"{runner.BaseFileName}{(runner.BaseFileName.EndsWith(pidPostfix, StringComparison.Ordinal) ? "" : pidPostfix)}{UltraHeapSnapshot.FilePostfix}";
+                if (await UltraHeapSnapshot.TakeAsync(process, heapFile, ultraProfilerOptions, CancellationToken))
+                {
+                    heapSnapshotFiles.Add(heapFile);
+                }
+            }
+        }
+
         var traceFiles = await runner.FinishFileToConvert();
 
         if (StopRequested)
@@ -356,12 +399,14 @@ public abstract class UltraProfiler : IDisposable
         }
 
         var jsonFinalFiles = new List<string>();
+        List<int> capturedPids = cuda is null ? processList.Select(x => x.Id).ToList() : [cuda.TargetPid];
         if (traceFiles.Count > 0)
         {
             // With several processes, each gets its own file named like a single process profile
             try
             {
-                jsonFinalFiles = await Convert(baseName, [.. traceFiles, .. heapSnapshotFiles.Select(x => new UltraProfilerTraceFile(x))], processList.Select(x => x.Id).ToList(), ultraProfilerOptions,
+                if (cudaTrace is not null) traceFiles[0] = traceFiles[0] with { CudaTrace = cudaTrace };
+                jsonFinalFiles = await Convert(baseName, [.. traceFiles, .. heapSnapshotFiles.Select(x => new UltraProfilerTraceFile(x))], capturedPids, ultraProfilerOptions,
                     (pid, name) => ultraProfilerOptions.BaseOutputFileName is { } output ? $"{output}_pid_{pid}" : $"ultra_{(name.Length > 0 ? $"{name}_" : "")}{currentTime:yyyy-MM-dd_HH_mm_ss}_pid_{pid}");
             }
             finally
@@ -383,7 +428,7 @@ public abstract class UltraProfiler : IDisposable
             }
         }
 
-        await runner.OnFinalCleanup();
+        await runner.OnFinalCleanup(capturedPids);
 
         return jsonFinalFiles;
     }
@@ -518,7 +563,7 @@ public abstract class UltraProfiler : IDisposable
         }
     }
 
-    private protected static async Task<ProcessState> StartProcess(ProfilerRunner runner, UltraProfilerOptions ultraProfilerOptions)
+    private async Task<ProcessState> StartProcess(ProfilerRunner runner, UltraProfilerOptions ultraProfilerOptions, UltraCudaCapture? cuda)
     {
         var mode = ultraProfilerOptions.ConsoleMode;
 
@@ -533,9 +578,12 @@ public abstract class UltraProfiler : IDisposable
         }
 
         ultraProfilerOptions.LogProgress?.Invoke($"Starting Process {startInfo.FileName} {string.Join(" ", startInfo.ArgumentList)}");
+        cuda?.WrapLaunch(startInfo);
 
         if (ultraProfilerOptions.ProgramStarter is { } programStarter)
         {
+            // The CUDA launcher routes the application's two streams separately.
+            if (cuda is not null) startInfo.WindowStyle = ProcessWindowStyle.Hidden;
             // The program is started by someone else (e.g. the non-elevated ultra that started this elevated one):
             // the console mode and the output redirection are its responsibility
             if (runner.OnPrepareStartProcess != null)
@@ -546,7 +594,7 @@ public abstract class UltraProfiler : IDisposable
             process.Dispose();
             process = await programStarter(startInfo);
         }
-        else if (mode == UltraProfilerConsoleMode.Silent)
+        else if (mode == UltraProfilerConsoleMode.Silent && cuda is null)
         {
             startInfo.UseShellExecute = true;
             startInfo.CreateNoWindow = true;
@@ -571,7 +619,8 @@ public abstract class UltraProfiler : IDisposable
             {
                 if (args.Data != null)
                 {
-                    ultraProfilerOptions.ProgramLogStdout?.Invoke(args.Data);
+                    if (cuda is null) ultraProfilerOptions.ProgramLogStdout?.Invoke(args.Data);
+                    else ultraProfilerOptions.LogProgress?.Invoke($"Nsight Systems: {args.Data}");
                 }
             };
 
@@ -579,7 +628,8 @@ public abstract class UltraProfiler : IDisposable
             {
                 if (args.Data != null)
                 {
-                    ultraProfilerOptions.ProgramLogStderr?.Invoke(args.Data);
+                    if (cuda is null) ultraProfilerOptions.ProgramLogStderr?.Invoke(args.Data);
+                    else ultraProfilerOptions.LogProgress?.Invoke($"Nsight Systems: {args.Data}");
                 }
             };
 
@@ -594,7 +644,9 @@ public abstract class UltraProfiler : IDisposable
             process.BeginErrorReadLine();
         }
 
-        var state = new ProcessState(process);
+        // Wait on the process Ultra started (nsys exits on detach even when the target continues).
+        var target = cuda is null ? process : await cuda.GetTargetAsync(process, CancellationToken).ConfigureAwait(false);
+        var state = new ProcessState(target);
 
         // Make sure to call WaitForExit
         var thread = new Thread(() =>
@@ -617,7 +669,7 @@ public abstract class UltraProfiler : IDisposable
 
         if (runner.OnProcessStarted != null)
         {
-            await runner.OnProcessStarted(process);
+            await runner.OnProcessStarted(target);
         }
 
         return state;
@@ -656,7 +708,7 @@ public abstract class UltraProfiler : IDisposable
 
         public required Func<Task<List<UltraProfilerTraceFile>>> FinishFileToConvert;
 
-        public required Func<Task> OnFinalCleanup;
+        public required Func<List<int>, Task> OnFinalCleanup;
     }
 
     private protected class ProcessState

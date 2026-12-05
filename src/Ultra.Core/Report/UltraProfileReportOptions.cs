@@ -9,7 +9,7 @@ namespace Ultra.Core.Report;
 /// </summary>
 public sealed class UltraProfileReportOptions
 {
-    /// <summary>How many threads and functions to list. Default 12.</summary>
+    /// <summary>How many threads, functions and CUDA kernels to list. Default 12.</summary>
     public int Top { get; set; } = 12;
 
     /// <summary>Also the hot code offsets of the top 3 functions (the frame addresses: offsets in the function's code).</summary>

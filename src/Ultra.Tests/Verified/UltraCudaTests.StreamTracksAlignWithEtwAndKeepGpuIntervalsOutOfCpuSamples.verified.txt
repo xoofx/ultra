@@ -1,0 +1,318 @@
+﻿{
+  "meta": {
+    "interval": 0,
+    "startTime": 0,
+    "processType": 0,
+    "categories": [
+      {
+        "name": "CUDA",
+        "color": "purple",
+        "subcategories": [
+          "Other"
+        ]
+      }
+    ],
+    "product": "",
+    "stackwalk": 0,
+    "version": 0,
+    "preprocessedProfileVersion": 0,
+    "markerSchema": [
+      {
+        "name": "CUDA",
+        "tooltipLabel": "{marker.name}",
+        "tableLabel": "{marker.name}",
+        "chartLabel": "{marker.name}",
+        "display": [
+          "timeline-overview",
+          "marker-chart",
+          "marker-table"
+        ],
+        "data": [
+          {
+            "key": "correlationId",
+            "label": "CUDA correlation ID",
+            "format": "integer"
+          },
+          {
+            "key": "bytes",
+            "label": "Transfer size",
+            "format": "bytes"
+          }
+        ]
+      }
+    ],
+    "initialVisibleThreads": [
+      0,
+      1,
+      2
+    ]
+  },
+  "libs": [],
+  "threads": [
+    {
+      "processType": "",
+      "processStartupTime": 0,
+      "registerTime": 0,
+      "pausedRanges": [],
+      "name": "CPU",
+      "isMainThread": false,
+      "pid": "",
+      "tid": "",
+      "samples": {
+        "stack": [],
+        "weightType": "",
+        "length": 0
+      },
+      "markers": {
+        "data": [],
+        "name": [],
+        "startTime": [],
+        "endTime": [],
+        "phase": [],
+        "category": [],
+        "threadId": [],
+        "length": 0
+      },
+      "stackTable": {
+        "frame": [],
+        "category": [],
+        "subcategory": [],
+        "prefix": [],
+        "length": 0
+      },
+      "frameTable": {
+        "address": [],
+        "inlineDepth": [],
+        "category": [],
+        "subcategory": [],
+        "func": [],
+        "nativeSymbol": [],
+        "innerWindowID": [],
+        "implementation": [],
+        "line": [],
+        "column": [],
+        "length": 0
+      },
+      "stringArray": [],
+      "funcTable": {
+        "name": [],
+        "isJS": [],
+        "relevantForJS": [],
+        "resource": [],
+        "fileName": [],
+        "lineNumber": [],
+        "columnNumber": [],
+        "length": 0
+      },
+      "resourceTable": {
+        "lib": [],
+        "name": [],
+        "host": [],
+        "type": [],
+        "length": 0
+      },
+      "nativeSymbols": {
+        "libIndex": [],
+        "address": [],
+        "name": [],
+        "functionSize": [],
+        "length": 0
+      }
+    },
+    {
+      "processType": "default",
+      "processStartupTime": 0,
+      "registerTime": 0,
+      "pausedRanges": [],
+      "showMarkersInTimeline": true,
+      "name": "CUDA GPU 0 / context 1 / stream 7",
+      "isMainThread": false,
+      "processName": "workload",
+      "pid": "42",
+      "tid": "cuda-42-0-1-7",
+      "samples": {
+        "stack": [],
+        "timeDeltas": [],
+        "weightType": "samples",
+        "length": 0
+      },
+      "markers": {
+        "data": [
+          {
+            "type": "CUDA",
+            "correlationId": 17
+          },
+          {
+            "type": "CUDA",
+            "correlationId": 19
+          }
+        ],
+        "name": [
+          0,
+          0
+        ],
+        "startTime": [
+          0.0002,
+          0.0032
+        ],
+        "endTime": [
+          0.0014,
+          0.004
+        ],
+        "phase": [
+          1,
+          1
+        ],
+        "category": [
+          0,
+          0
+        ],
+        "threadId": [
+          1,
+          1
+        ],
+        "length": 2
+      },
+      "stackTable": {
+        "frame": [],
+        "category": [],
+        "subcategory": [],
+        "prefix": [],
+        "length": 0
+      },
+      "frameTable": {
+        "address": [],
+        "inlineDepth": [],
+        "category": [],
+        "subcategory": [],
+        "func": [],
+        "nativeSymbol": [],
+        "innerWindowID": [],
+        "implementation": [],
+        "line": [],
+        "column": [],
+        "length": 0
+      },
+      "stringArray": [
+        "vectorAdd"
+      ],
+      "funcTable": {
+        "name": [],
+        "isJS": [],
+        "relevantForJS": [],
+        "resource": [],
+        "fileName": [],
+        "lineNumber": [],
+        "columnNumber": [],
+        "length": 0
+      },
+      "resourceTable": {
+        "lib": [],
+        "name": [],
+        "host": [],
+        "type": [],
+        "length": 0
+      },
+      "nativeSymbols": {
+        "libIndex": [],
+        "address": [],
+        "name": [],
+        "functionSize": [],
+        "length": 0
+      }
+    },
+    {
+      "processType": "default",
+      "processStartupTime": 0,
+      "registerTime": 0,
+      "pausedRanges": [],
+      "showMarkersInTimeline": true,
+      "name": "CUDA GPU 0 / context 2 / stream 7",
+      "isMainThread": false,
+      "processName": "workload",
+      "pid": "42",
+      "tid": "cuda-42-0-2-7",
+      "samples": {
+        "stack": [],
+        "timeDeltas": [],
+        "weightType": "samples",
+        "length": 0
+      },
+      "markers": {
+        "data": [
+          {
+            "type": "CUDA",
+            "correlationId": 18,
+            "bytes": 4096
+          }
+        ],
+        "name": [
+          0
+        ],
+        "startTime": [
+          0.0009
+        ],
+        "endTime": [
+          0.0021
+        ],
+        "phase": [
+          1
+        ],
+        "category": [
+          0
+        ],
+        "threadId": [
+          2
+        ],
+        "length": 1
+      },
+      "stackTable": {
+        "frame": [],
+        "category": [],
+        "subcategory": [],
+        "prefix": [],
+        "length": 0
+      },
+      "frameTable": {
+        "address": [],
+        "inlineDepth": [],
+        "category": [],
+        "subcategory": [],
+        "func": [],
+        "nativeSymbol": [],
+        "innerWindowID": [],
+        "implementation": [],
+        "line": [],
+        "column": [],
+        "length": 0
+      },
+      "stringArray": [
+        "Memcpy Device-to-Host"
+      ],
+      "funcTable": {
+        "name": [],
+        "isJS": [],
+        "relevantForJS": [],
+        "resource": [],
+        "fileName": [],
+        "lineNumber": [],
+        "columnNumber": [],
+        "length": 0
+      },
+      "resourceTable": {
+        "lib": [],
+        "name": [],
+        "host": [],
+        "type": [],
+        "length": 0
+      },
+      "nativeSymbols": {
+        "libIndex": [],
+        "address": [],
+        "name": [],
+        "functionSize": [],
+        "length": 0
+      }
+    }
+  ]
+}

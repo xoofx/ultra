@@ -14,6 +14,41 @@ namespace Ultra.Tests;
 [TestClass]
 public class UltraProfileReportTests
 {
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ReportSumsCudaKernelTimeAcrossStreams(bool compact)
+    {
+        var profile = new FirefoxProfiler.Profile();
+        profile.Meta.Categories = [];
+        profile.Meta.InitialVisibleThreads = [];
+        var cuda = new UltraCudaTrace(42);
+        cuda.Add(0, 4_000, 0, 1, 1, "reduce<float>", 1, null);
+        cuda.Add(1_000, 3_000, 0, 1, 2, "reduce<float>", 2, null);
+        cuda.Add(2_000, 3_001, 0, 1, 2, "scatter", 3, null);
+        cuda.Add(0, 100_000, 0, 1, 2, "Memcpy Device-to-Host", 4, 0);
+        cuda.AddTracks(profile, "app", DateTime.UnixEpoch);
+
+        var options = new UltraProfileReportOptions { Compact = compact, Workers = 2, Top = 1 };
+        var text = Report(profile, options);
+        StringAssert.Contains(text, "0.007001 ms");
+        StringAssert.Contains(text, "3 launches");
+        StringAssert.Contains(text, "0.006 85.7% 2 reduce<float>");
+        Assert.IsFalse(text.Contains("scatter"));
+        Assert.IsFalse(text.Contains("Memcpy"));
+        StringAssert.Contains(text, "2 CUDA streams");
+        StringAssert.Contains(text, compact ? "0 cpu threads" : "0 CPU threads");
+        if (compact) StringAssert.Contains(text, "omitted: 1 kernel, 0.001001 ms");
+
+        options.ThreadFilter = "stream 2";
+        options.StartMs = options.EndMs = 0.001;
+        var filtered = Report(profile, options);
+        StringAssert.Contains(filtered, "0.002 100.0% 1 reduce<float>");
+
+        options.ThreadFilter = "stream 99";
+        Assert.IsFalse(Report(profile, options).Contains("CUDA kernels"));
+    }
+
     /// <summary>
     /// A profile of two CPU threads and one counter track, written with the profile model and read back by the report: the CPU, the
     /// shares, the leaf functions, the code offsets and the counter events; the counter track is not counted as CPU. The numbers do

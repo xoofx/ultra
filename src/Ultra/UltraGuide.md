@@ -35,6 +35,7 @@ The options that matter for automation:
 - `--duration <seconds>` (default 120): the capture stops after it, or when all profiled processes exit.
   Keep it short (10 to 60 s): a profile of the slow operation is enough and smaller to analyze.
 - `--delay <seconds>`: start capturing later (e.g. skip the startup of a launched program).
+- `--cuda` (Windows and Linux, launch only) adds CUDA kernels and memory copies to the Firefox Profiler timeline, one track per GPU, context and stream. Use `ultra profile --cuda -- dotnet MyCudaApp.dll` on Linux with `nsys` on PATH and the usual perf permissions, or `ultra profile --elevate --cuda -- MyCudaApp.exe` on Windows. Missing prerequisites and report errors produce a warning and a CPU profile. Either trace retention option keeps the Nsight report and a `.cuda.jsonl` activity file. Pass that file alongside the CPU traces to `ultra convert --pid <target-pid>` to restore the GPU tracks.
 - `--result-file <file.json>`: written when the command ends, success or failure (see below).
 - `--stop-file <file>`: ultra stops capturing as soon as this file exists, then still converts and writes
   the profile. This is how to stop a capture running in the background from another command:
@@ -85,6 +86,8 @@ ultra report --top 30 --thread Main ultra_MyApp_..._pid_1234.json.gz
 ultra report --compact --detailed ultra_MyApp_..._pid_1234.json.gz
 ultra report --compact --focus=MyNamespace.MyType.Method --start-ms=10000 --end-ms=20000 ultra_MyApp_..._pid_1234.json.gz
 ```
+
+For CUDA profiles, the report ranks kernels by summed GPU duration across streams and gives each kernel's share and launch count. Use `--thread` to select streams by name. Time windows select launches by their start time.
 
 For an agent, `--compact` prints the same report in fewer tokens: `## section` headers, a `total:` line with the units
 and the denominator of the percents, unpadded rows with the name last, and an `omitted:` line per list (what the top N
