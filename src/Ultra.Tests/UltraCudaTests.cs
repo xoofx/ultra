@@ -64,28 +64,41 @@ public class UltraCudaTests : VerifyBase
         var warnings = new List<string>();
         var options = new UltraProfilerOptions { ProgramPath = "cmd.exe", ConsoleMode = UltraProfilerConsoleMode.Raw,
             ProgramLogStdout = stdout.Add, ProgramLogStderr = stderr.Add, LogWarning = warnings.Add };
-        await using var capture = UltraCudaCapture.TryCreate(options, Path.Combine(Path.GetTempPath(), "nsys.exe"), () => true, "sqlite3");
-        Assert.IsNotNull(capture);
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NVIDIA Corporation");
         var python = Directory.Exists(root) ? Directory.EnumerateDirectories(root, "Nsight Systems *")
             .Select(dir => Path.Combine(dir, "target-windows-x64", "python", "bin", "python.exe")).FirstOrDefault(File.Exists) : null;
+        var nsys = python is null ? null : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(python)!, "..", "..", "nsys.exe"));
         python ??= (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
             .Where(dir => Path.IsPathFullyQualified(dir) && !dir.EndsWith("WindowsApps", StringComparison.OrdinalIgnoreCase))
             .Select(dir => Path.Combine(dir, "python.exe")).FirstOrDefault(File.Exists);
         if (python is null) Assert.Inconclusive("Python is required to exercise the Nsight Windows launch script");
+        await using var capture = UltraCudaCapture.TryCreate(options, nsys ?? Path.Combine(Path.GetTempPath(), "nsys.exe"), () => true, "sqlite3");
+        Assert.IsNotNull(capture);
+        var pythonw = Path.Combine(Path.GetDirectoryName(python)!, "pythonw.exe");
         const string argument = "space ' quote \" and \\";
         var info = new ProcessStartInfo(python);
-        foreach (var arg in new[] { "-I", "-c", "import os,sys; print(os.getpid()); print(sys.argv[1]); print('error',file=sys.stderr)", argument }) info.ArgumentList.Add(arg);
+        const string probe = """
+            import ctypes, os, sys
+            console = ctypes.windll.kernel32.GetConsoleWindow
+            console.restype = ctypes.c_void_p
+            visible = ctypes.windll.user32.IsWindowVisible
+            visible.argtypes = [ctypes.c_void_p]
+            print(visible(console()), os.getpid())
+            print(sys.argv[1])
+            print('error', file=sys.stderr)
+            """;
+        foreach (var arg in new[] { "-I", "-c", probe, argument }) info.ArgumentList.Add(arg);
         capture.WrapLaunch(info);
+        if (nsys is not null && File.Exists(pythonw)) CollectionAssert.Contains(info.ArgumentList, pythonw);
         var script = info.ArgumentList.Single(arg => arg.EndsWith("launch.py"));
-        var child = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        var child = new ProcessStartInfo(File.Exists(pythonw) ? pythonw : python) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in new[] { "-I", script, "output" }) child.ArgumentList.Add(arg);
         using var launcher = Process.Start(child)!;
         await launcher.WaitForExitAsync();
         Assert.AreEqual(0, launcher.ExitCode, await launcher.StandardError.ReadToEndAsync());
         await capture.GetTargetAsync(launcher, CancellationToken.None);
         await capture.DisposeAsync();
-        CollectionAssert.AreEqual(new[] { capture.TargetPid.ToString(), argument }, stdout, string.Join("\n", warnings));
+        CollectionAssert.AreEqual(new[] { $"0 {capture.TargetPid}", argument }, stdout, string.Join("\n", warnings));
         CollectionAssert.AreEqual(new[] { "error" }, stderr);
         Assert.AreNotEqual(launcher.Id, capture.TargetPid);
     }

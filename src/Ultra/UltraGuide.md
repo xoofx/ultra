@@ -87,6 +87,8 @@ ultra report --compact --detailed ultra_MyApp_..._pid_1234.json.gz
 ultra report --compact --focus=MyNamespace.MyType.Method --start-ms=10000 --end-ms=20000 ultra_MyApp_..._pid_1234.json.gz
 ```
 
+For CUDA profiles, the report ranks kernels by summed GPU duration across streams and gives each kernel's share and launch count. Use `--thread` to select streams by name. Time windows select launches by their start time.
+
 For an agent, `--compact` prints the same report in fewer tokens: `## section` headers, a `total:` line with the units
 and the denominator of the percents, unpadded rows with the name last, and an `omitted:` line per list (what the top N
 leaves out). `--detailed` adds call trees in samples (inclusive and self): top-down for the busiest threads and the callers

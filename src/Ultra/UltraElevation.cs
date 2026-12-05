@@ -327,7 +327,8 @@ internal static class UltraElevation
             var process = new Process { StartInfo = startInfo };
             if (consoleMode == UltraProfilerConsoleMode.Silent || request.Hidden)
             {
-                startInfo.UseShellExecute = true;
+                // Start the CUDA launcher directly so CreateNoWindow takes effect.
+                startInfo.UseShellExecute = !request.Hidden;
                 startInfo.CreateNoWindow = true;
                 startInfo.WindowStyle = ProcessWindowStyle.Hidden;
                 process.Start();

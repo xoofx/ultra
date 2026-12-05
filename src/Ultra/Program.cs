@@ -127,12 +127,12 @@ internal static class Program
                 { "<>", "The trace files to convert. Include the matching .cuda.jsonl file to restore CUDA tracks." },
                 async (_, arguments) => await ConvertAsync(arguments, options, pidList, verbose, resultFile)
             },
-            new Command("report", "Print a text report of a Firefox Profiler json file written by ultra: the CPU per thread, the top functions, the hardware counters per function, the GC (collections, pauses, heap) and the allocations per thread and type, and with --detailed the call trees. Streams the file: fine for a trace of hundreds of MB.")
+            new Command("report", "Print a text report of a Firefox Profiler json file written by ultra: the CPU per thread, the top functions, the hardware counters per function, CUDA time and launches per kernel, the GC (collections, pauses, heap) and the allocations per thread and type, and with --detailed the call trees. Streams the file: fine for a trace of hundreds of MB.")
             {
                 new CommandUsage("Usage: {NAME} [Options] <profile.json.gz>"),
                 _,
                 new HelpOption(),
-                { "top=", "How many threads and functions to list. Default is 12.", (int v) => reportOptions.Top = v },
+                { "top=", "How many threads, functions and CUDA kernels to list. Default is 12.", (int v) => reportOptions.Top = v },
                 { "offsets", "Also the hot code offsets of the top 3 functions, --top rows each: where in the code of a function the samples are.", v => reportOptions.CodeOffsets = v is not null },
                 { "thread=", "Only the threads whose name contains {TEXT}.", v => reportOptions.ThreadFilter = v },
                 { "workers=", "The parsing threads. Default is half the processors.", (int v) => reportOptions.Workers = v },

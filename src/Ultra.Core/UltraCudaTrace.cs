@@ -9,6 +9,8 @@ namespace Ultra.Core;
 internal sealed class UltraCudaTrace(int processId)
 {
     internal const string FileSuffix = ".cuda.jsonl";
+    internal const string MarkerType = "CUDA";
+    internal const string StreamTidPrefix = "cuda-";
     internal int ProcessId { get; } = processId;
     private readonly Dictionary<(int Device, int Context, int Stream), List<Activity>> _streams = new();
     private readonly record struct Activity(long Start, long End, string Name, long? CorrelationId, long? Bytes);
@@ -54,7 +56,7 @@ internal sealed class UltraCudaTrace(int processId)
         categories.Add(new() { Name = "CUDA", Color = FirefoxProfiler.ProfileColor.Purple, Subcategories = ["Other"] });
         profile.Meta.MarkerSchema.Add(new()
         {
-            Name = "CUDA",
+            Name = MarkerType,
             ChartLabel = "{marker.name}",
             TooltipLabel = "{marker.name}",
             TableLabel = "{marker.name}",
@@ -72,7 +74,7 @@ internal sealed class UltraCudaTrace(int processId)
             var track = new FirefoxProfiler.Thread
             {
                 Name = $"CUDA GPU {device} / context {context} / stream {stream}",
-                Pid = $"{ProcessId}", Tid = $"cuda-{ProcessId}-{device}-{context}-{stream}",
+                Pid = $"{ProcessId}", Tid = $"{StreamTidPrefix}{ProcessId}-{device}-{context}-{stream}",
                 ProcessName = processName, ProcessType = "default", ShowMarkersInTimeline = true,
             };
             track.Samples.TimeDeltas = [];
@@ -95,7 +97,7 @@ internal sealed class UltraCudaTrace(int processId)
                 markers.Phase.Add(FirefoxProfiler.MarkerPhase.Interval);
                 markers.Category.Add(category);
                 markers.Name.Add(nameIndex);
-                markers.Data.Add(new() { Type = "CUDA", ExtensionData = data });
+                markers.Data.Add(new() { Type = MarkerType, ExtensionData = data });
                 markers.ThreadId.Add(index);
                 markers.Length++;
             }

@@ -74,7 +74,12 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
         return TryCreate(options, nsys, HasCudaDevice, nsys is null ? null : Path.Combine(Path.GetDirectoryName(nsys)!, "sqlite3.exe"));
     }
 
-    private static string WindowsPython(string nsys) => Path.Combine(Path.GetDirectoryName(nsys)!, "python", "bin", "python.exe");
+    private static string WindowsPython(string nsys)
+    {
+        var bin = Path.Combine(Path.GetDirectoryName(nsys)!, "python", "bin");
+        var windowless = Path.Combine(bin, "pythonw.exe");
+        return File.Exists(windowless) ? windowless : Path.Combine(bin, "python.exe");
+    }
 
     internal static void ValidateLaunch(UltraProfilerOptions options)
     {
@@ -205,7 +210,8 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
                     args = json.loads((directory / "args.json").read_text(encoding="utf-8"))
                     dest = subprocess.DEVNULL if silent else subprocess.PIPE
                     (directory / "pending").rename(directory / "claimed")
-                    child = subprocess.Popen(args, stdout=dest, stderr=dest, env=env, bufsize=0)
+                    child = subprocess.Popen(args, stdout=dest, stderr=dest, env=env, bufsize=0,
+                                             creationflags=subprocess.CREATE_NO_WINDOW)
                     (directory / "pid.tmp").write_text(str(child.pid))
                     (directory / "pid.tmp").replace(directory / "pid")
                     if not silent:

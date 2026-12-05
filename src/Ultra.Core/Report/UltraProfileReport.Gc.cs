@@ -30,6 +30,7 @@ public sealed partial class UltraProfileReport
         HeapStats,
         HeapSnapshot,
         LockContention,
+        CudaKernel,
     }
 
     /// <summary>The payload fields of a GC marker that the report uses.</summary>
@@ -44,6 +45,8 @@ public sealed partial class UltraProfileReport
 
     private static partial class ThreadParser
     {
+        private static readonly GcMarker CudaKernelMarker = new(GcMarkerKind.CudaKernel);
+
         /// <summary>The "markers" table of a thread: the GC payloads of "data" (by their type), "name", "startTime" and "endTime".</summary>
         private static GcMarkers ReadMarkers(ref Utf8JsonReader reader)
         {
@@ -86,6 +89,7 @@ public sealed partial class UltraProfileReport
 
             string? type = null, reason = null, gcType = null, typeName = null, allocationKind = null;
             long amount = 0, totalHeapSize = 0;
+            bool hasTransferBytes = false;
             int depth = 0;
             Span<long> generations = stackalloc long[5];
             Span<long> counts = stackalloc long[6];   // the heap snapshot summary
@@ -109,7 +113,11 @@ public sealed partial class UltraProfileReport
                 else if (reader.ValueTextEquals("generationSize3"u8)) generations[3] = ReadLong(ref reader);
                 else if (reader.ValueTextEquals("generationSize4"u8)) generations[4] = ReadLong(ref reader);
                 else if (reader.ValueTextEquals("objects"u8)) counts[0] = ReadLong(ref reader);
-                else if (reader.ValueTextEquals("bytes"u8)) counts[1] = ReadLong(ref reader);
+                else if (reader.ValueTextEquals("bytes"u8))
+                {
+                    counts[1] = ReadLong(ref reader);
+                    hasTransferBytes = reader.TokenType == JsonTokenType.Number;
+                }
                 else if (reader.ValueTextEquals("eventsLost"u8)) counts[2] = ReadLong(ref reader);
                 else if (reader.ValueTextEquals("objectBlocksLost"u8)) counts[3] = ReadLong(ref reader);
                 else if (reader.ValueTextEquals("referenceBlocksLost"u8)) counts[4] = ReadLong(ref reader);
@@ -130,6 +138,7 @@ public sealed partial class UltraProfileReport
                 GCHeapStatsEvent.TypeId => new GcMarker(GcMarkerKind.HeapStats, Amount: totalHeapSize, Generations: generations.ToArray()),
                 HeapSnapshotEvent.TypeId => new GcMarker(GcMarkerKind.HeapSnapshot, Counts: counts.ToArray()),
                 LockContentionEvent.TypeId => new GcMarker(GcMarkerKind.LockContention, DurationMs: durationMs, Owner: owner, LockId: lockId, Stack: causeStack),
+                UltraCudaTrace.MarkerType when !hasTransferBytes => CudaKernelMarker,
                 _ => null,
             };
         }
