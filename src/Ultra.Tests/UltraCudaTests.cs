@@ -64,11 +64,11 @@ public class UltraCudaTests : VerifyBase
         var warnings = new List<string>();
         var options = new UltraProfilerOptions { ProgramPath = "cmd.exe", ConsoleMode = UltraProfilerConsoleMode.Raw,
             ProgramLogStdout = stdout.Add, ProgramLogStderr = stderr.Add, LogWarning = warnings.Add };
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NVIDIA Corporation");
-        var python = Directory.Exists(root) ? Directory.EnumerateDirectories(root, "Nsight Systems *")
-            .Select(dir => Path.Combine(dir, "target-windows-x64", "python", "bin", "python.exe")).FirstOrDefault(File.Exists) : null;
-        var nsys = python is null ? null : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(python)!, "..", "..", "nsys.exe"));
-        python ??= (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+        // The Python of the Nsight that --cuda would use (the newest install): an older one may not even start.
+        var nsys = UltraCudaCapture.FindWindowsNsys();
+        var python = nsys is null ? null : Path.Combine(Path.GetDirectoryName(UltraCudaCapture.WindowsPython(nsys))!, "python.exe");
+        if (python is not null && !File.Exists(python)) (nsys, python) = (null, null);
+        python ??=(Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
             .Where(dir => Path.IsPathFullyQualified(dir) && !dir.EndsWith("WindowsApps", StringComparison.OrdinalIgnoreCase))
             .Select(dir => Path.Combine(dir, "python.exe")).FirstOrDefault(File.Exists);
         if (python is null) Assert.Inconclusive("Python is required to exercise the Nsight Windows launch script");
@@ -90,9 +90,8 @@ public class UltraCudaTests : VerifyBase
         foreach (var arg in new[] { "-I", "-c", probe, argument }) info.ArgumentList.Add(arg);
         capture.WrapLaunch(info);
         if (nsys is not null && File.Exists(pythonw)) CollectionAssert.Contains(info.ArgumentList, pythonw);
-        var script = info.ArgumentList.Single(arg => arg.EndsWith("launch.py"));
         var child = new ProcessStartInfo(File.Exists(pythonw) ? pythonw : python) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var arg in new[] { "-I", script, "output" }) child.ArgumentList.Add(arg);
+        foreach (var arg in info.ArgumentList.SkipWhile(arg => arg != "-I")) child.ArgumentList.Add(arg);
         using var launcher = Process.Start(child)!;
         await launcher.WaitForExitAsync();
         Assert.AreEqual(0, launcher.ExitCode, await launcher.StandardError.ReadToEndAsync());
@@ -101,6 +100,83 @@ public class UltraCudaTests : VerifyBase
         CollectionAssert.AreEqual(new[] { $"0 {capture.TargetPid}", argument }, stdout, string.Join("\n", warnings));
         CollectionAssert.AreEqual(new[] { "error" }, stderr);
         Assert.AreNotEqual(launcher.Id, capture.TargetPid);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task WindowsLauncherEndsTheNsightAgentOnlyAfterUltraDetached(bool detached)
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("Windows launch protocol");
+        var python = FindWindowsPython();
+        if (python is null) Assert.Inconclusive("Python is required to exercise the Nsight Windows launch script");
+        var directory = Directory.CreateTempSubdirectory();
+        Process? agent = null;
+        try
+        {
+            // Stand in for the Nsight agent, the parent of the launch script: a copy of cmd.exe named nsys.exe that
+            // starts the script, then lingers like the real agent does after "nsys shutdown".
+            var nsys = Path.Combine(directory.FullName, "nsys.exe");
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), nsys);
+            var release = Path.Combine(directory.FullName, "release");
+            var options = new UltraProfilerOptions { ProgramPath = python, ConsoleMode = UltraProfilerConsoleMode.Silent };
+            var capture = UltraCudaCapture.TryCreate(options, nsys, () => true, "sqlite3");
+            Assert.IsNotNull(capture);
+            await using (capture)
+            {
+                var info = new ProcessStartInfo(python);
+                foreach (var arg in new[] { "-I", "-c", $"import os, time\nwhile not os.path.exists(r'{release}'): time.sleep(0.02)" })
+                    info.ArgumentList.Add(arg);
+                capture.WrapLaunch(info);
+                var script = string.Join(" ", info.ArgumentList.SkipWhile(arg => arg != "-I").Select(arg => $"\"{arg}\""));
+                // "set /p" waits on the open stdin pipe in cmd itself: no child process outlives a terminated agent.
+                agent = Process.Start(new ProcessStartInfo(nsys, $"/d /s /c \"\"{python}\" {script} & set /p wait=\"")
+                    { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true })!;
+
+                // An exited stand-in for the nsys CLI: Ultra then reads the published pid and has nothing to stop.
+                var control = Path.GetDirectoryName(info.ArgumentList.Single(arg => arg.StartsWith("--output="))["--output=".Length..])!;
+                var clock = Stopwatch.StartNew();
+                while (!File.Exists(Path.Combine(control, "pid")) && !agent.HasExited && clock.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(20);
+                using var cli = Process.Start(new ProcessStartInfo("cmd.exe", "/d /c exit 0") { CreateNoWindow = true })!;
+                await cli.WaitForExitAsync();
+                await capture.GetTargetAsync(cli, CancellationToken.None);
+                using var target = Process.GetProcessById(capture.TargetPid);
+
+                // Ultra removes its control directory when it is done with a target that still runs.
+                if (detached) await capture.DisposeAsync();
+                File.WriteAllText(release, "");
+                await target.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                if (detached)
+                {
+                    await agent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                else
+                {
+                    // Nsight still has to write its report: the agent of an attached capture is left alone.
+                    await Task.Delay(1000);
+                    Assert.IsFalse(agent.HasExited);
+                }
+            }
+        }
+        finally
+        {
+            if (agent is { HasExited: false }) agent.Kill(entireProcessTree: true);
+            agent?.StandardInput.Close();
+            agent?.WaitForExit();
+            agent?.Dispose();
+            directory.Delete(recursive: true);
+        }
+    }
+
+    // The Python of the Nsight that --cuda would use (the newest install), or one on PATH.
+    private static string? FindWindowsPython()
+    {
+        var nsys = UltraCudaCapture.FindWindowsNsys();
+        var python = nsys is null ? null : Path.Combine(Path.GetDirectoryName(UltraCudaCapture.WindowsPython(nsys))!, "python.exe");
+        if (python is not null && File.Exists(python)) return python;
+        return (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Where(dir => Path.IsPathFullyQualified(dir) && !dir.EndsWith("WindowsApps", StringComparison.OrdinalIgnoreCase))
+            .Select(dir => Path.Combine(dir, "python.exe")).FirstOrDefault(File.Exists);
     }
 
     [TestMethod]

@@ -59,13 +59,7 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
             (options.LogWarning ?? options.LogProgress)?.Invoke("--cuda is available on Windows and Linux. Continuing with CPU profiling.");
             return null;
         }
-        // Use the NVIDIA installation, including its matching sqlite3, even when the CLI is absent from PATH.
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NVIDIA Corporation");
-        var architecture = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "armv8" : "x64";
-        var nsys = Directory.Exists(root) ? Directory.EnumerateDirectories(root, "Nsight Systems *")
-            .OrderByDescending(path => Version.TryParse(Path.GetFileName(path)["Nsight Systems ".Length..], out var version) ? version : null)
-            .Select(path => Path.Combine(path, $"target-windows-{architecture}", "nsys.exe"))
-            .FirstOrDefault(path => File.Exists(path) && File.Exists(Path.Combine(Path.GetDirectoryName(path)!, "sqlite3.exe"))) : null;
+        var nsys = FindWindowsNsys();
         if (nsys is not null && !File.Exists(WindowsPython(nsys)))
         {
             (options.LogWarning ?? options.LogProgress)?.Invoke("--cuda: the Nsight Systems Python launcher is missing. Continuing with CPU profiling.");
@@ -74,7 +68,20 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
         return TryCreate(options, nsys, HasCudaDevice, nsys is null ? null : Path.Combine(Path.GetDirectoryName(nsys)!, "sqlite3.exe"));
     }
 
-    private static string WindowsPython(string nsys)
+    /// <summary>The nsys.exe of the newest Nsight Systems installed in its standard location that has its sqlite3, or null.</summary>
+    /// <remarks>Uses the NVIDIA installation, including its matching sqlite3, even when the CLI is absent from PATH.</remarks>
+    internal static string? FindWindowsNsys()
+    {
+        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NVIDIA Corporation");
+        var architecture = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "armv8" : "x64";
+        return Directory.Exists(root) ? Directory.EnumerateDirectories(root, "Nsight Systems *")
+            .OrderByDescending(path => Version.TryParse(Path.GetFileName(path)["Nsight Systems ".Length..], out var version) ? version : null)
+            .Select(path => Path.Combine(path, $"target-windows-{architecture}", "nsys.exe"))
+            .FirstOrDefault(path => File.Exists(path) && File.Exists(Path.Combine(Path.GetDirectoryName(path)!, "sqlite3.exe"))) : null;
+    }
+
+    /// <summary>The Python bundled with an Nsight Systems nsys.exe: pythonw.exe when it ships one, otherwise python.exe.</summary>
+    internal static string WindowsPython(string nsys)
     {
         var bin = Path.Combine(Path.GetDirectoryName(nsys)!, "python", "bin");
         var windowless = Path.Combine(bin, "pythonw.exe");
@@ -187,6 +194,48 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
                 import json, os, pathlib, shutil, subprocess, sys, threading
                 directory = pathlib.Path(__file__).parent
                 silent = sys.argv[1] == "silent"
+                nsys = sys.argv[2]
+
+                def end_detached_agent():
+                    # Ultra removes this directory once it has the report. When it is gone as the target exits,
+                    # Ultra detached from a running target (duration limit or stop): "nsys shutdown" ended the
+                    # session, but its agent, the parent of this launcher, keeps waiting forever. End it.
+                    if directory.exists():
+                        return
+                    try:
+                        import ctypes
+                        from ctypes import wintypes
+                        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                        kernel32.OpenProcess.restype = wintypes.HANDLE
+                        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+                        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+                        time = ctypes.POINTER(ctypes.c_ulonglong)
+                        kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, time, time, time, time)
+                        kernel32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+                        kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+                        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+                        def created(handle):
+                            times = [ctypes.c_ulonglong() for _ in range(4)]
+                            return times[0].value if kernel32.GetProcessTimes(handle, *map(ctypes.byref, times)) else None
+
+                        # PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
+                        parent = kernel32.OpenProcess(0x1001, False, os.getppid())
+                        if not parent:
+                            return
+                        try:
+                            image = ctypes.create_unicode_buffer(32768)
+                            size = wintypes.DWORD(len(image))
+                            parent_created, own_created = created(parent), created(kernel32.GetCurrentProcess())
+                            # Only the nsys Ultra started, and not a later process that reused its pid.
+                            if (parent_created is not None and own_created is not None and parent_created <= own_created
+                                    and kernel32.QueryFullProcessImageNameW(parent, 0, image, ctypes.byref(size))
+                                    and os.path.samefile(image.value, nsys)):
+                                kernel32.TerminateProcess(parent, 0)
+                        finally:
+                            kernel32.CloseHandle(parent)
+                    except Exception:
+                        pass
 
                 def forward(source, name):
                     with source:
@@ -217,7 +266,9 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
                     if not silent:
                         for name in ("stdout", "stderr"):
                             threading.Thread(target=forward, args=(getattr(child, name), name)).start()
-                    sys.exit(child.wait())
+                    exit_code = child.wait()
+                    end_detached_agent()
+                    sys.exit(exit_code)
                 except OSError as error:
                     (directory / "exec-error").write_text(str(error), encoding="utf-8")
                     sys.exit(125)
@@ -236,6 +287,7 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
             info.ArgumentList.Add("-I");
             info.ArgumentList.Add(script);
             info.ArgumentList.Add(_options.ConsoleMode == UltraProfilerConsoleMode.Silent ? "silent" : "output");
+            info.ArgumentList.Add(_nsys);
             return;
         }
         info.ArgumentList.Add(target);
