@@ -182,7 +182,7 @@ public class UltraCudaTests : VerifyBase
     [TestMethod]
     [DataRow(false, false)]
     [DataRow(true, true)]
-    public async Task RunKeepsCpuProfileAndUsesTargetPidWhenCudaReportFails(bool paused, bool reportExists)
+    public async Task RunKeepsCpuProfileAndUsesTargetPidWhenCudaReportFails(bool delayed, bool reportExists)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) Assert.Inconclusive("CUDA launch platforms");
         var directory = Directory.CreateTempSubdirectory();
@@ -195,7 +195,7 @@ public class UltraCudaTests : VerifyBase
             var options = new UltraProfilerOptions
             {
                 Cuda = true, ProgramPath = OperatingSystem.IsWindows() ? "app.exe" : "/bin/true",
-                CheckDeltaTimeInMs = 1, Paused = paused, ShouldStartProfiling = () => true,
+                CheckDeltaTimeInMs = 1, DelayInSeconds = delayed ? 0.05 : 0,
                 BaseOutputFileName = Path.Combine(directory.FullName, "result"), LogWarning = warnings.Add,
                 ProgramStarter = info =>
                 {
@@ -221,13 +221,13 @@ public class UltraCudaTests : VerifyBase
             profiler.TargetPid = () => cuda.TargetPid;
             profiler.OnEnable = () =>
             {
-                if (OperatingSystem.IsLinux()) Assert.AreEqual(paused, File.Exists(Path.Combine(control!, "ready")));
+                if (OperatingSystem.IsLinux()) Assert.AreEqual(delayed, File.Exists(Path.Combine(control!, "ready")));
             };
             var files = await profiler.Run(options, cuda);
             var pid = cuda.TargetPid;
             Assert.IsGreaterThan(0, pid);
             if (OperatingSystem.IsWindows()) Assert.AreEqual(publishedPid, pid);
-            var early = paused || OperatingSystem.IsLinux();
+            var early = delayed || OperatingSystem.IsLinux();
             CollectionAssert.AreEqual(early ? new[] { "launch", "enable", "stop", "cleanup" } : new[] { "enable", "launch", "stop", "cleanup" }, profiler.Events);
             StringAssert.EndsWith(profiler.StoppedBaseName!, $"_pid_{pid}");
             CollectionAssert.AreEqual(new[] { pid }, profiler.CleanupPids);
@@ -505,6 +505,33 @@ public class UltraCudaTests : VerifyBase
         new UltraCudaTrace(42).AddTracks(profile, "app", DateTime.UnixEpoch);
         Assert.AreEqual(1, profile.Threads.Count);
         Assert.AreEqual(0, profile.Meta.MarkerSchema.Count);
+    }
+
+    [TestMethod]
+    public void CudaCaptureRejectsPausedBeforeCheckingPrerequisites()
+    {
+        var options = new UltraProfilerOptions { Cuda = true, ProgramPath = "app.exe", Paused = true };
+        var error = Assert.ThrowsExactly<ArgumentException>(() => UltraCudaCapture.TryCreate(options, null, () => throw new AssertFailedException(), null));
+        StringAssert.Contains(error.Message, "--paused");
+    }
+
+    [TestMethod]
+    public async Task LaunchNeverClaimedCanBeWithdrawnEvenWithoutItsPendingFile()
+    {
+        var options = new UltraProfilerOptions { ProgramPath = "app.exe" };
+        await using var capture = UltraCudaCapture.TryCreate(options, "nsys", () => true, "sqlite3");
+        Assert.IsNotNull(capture);
+        var launch = new ProcessStartInfo(options.ProgramPath);
+        capture.WrapLaunch(launch);
+        var control = Path.GetDirectoryName(launch.ArgumentList.Single(arg => arg.StartsWith("--output="))["--output=".Length..])!;
+
+        // Writing "pending" failed (or it was already withdrawn): nothing can start the target, Ultra may fall back.
+        File.Delete(Path.Combine(control, "pending"));
+        Assert.IsTrue(capture.TryWithdrawLaunch());
+
+        // The wrapper claimed the launch: the target may run, Ultra must not start a second one.
+        File.WriteAllText(Path.Combine(control, "claimed"), "");
+        Assert.IsFalse(capture.TryWithdrawLaunch());
     }
 
     [TestMethod]

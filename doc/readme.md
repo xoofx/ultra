@@ -68,7 +68,9 @@ ultra profile --cuda -- dotnet MyCudaApp.dll
 
 Open the resulting `.json.gz` in Firefox Profiler. Each active GPU stream has a track grouped by device and CUDA context. Select a kernel or copy in the Marker Chart to see its execution interval. Copies include their direction and byte count. The CPU tracks show .NET stacks over the same time window.
 
-CUDA capture applies to one launched executable. It requires a CUDA-capable GPU and Nsight Systems with SQLite and, on Windows, its bundled Python. Linux can also use `sqlite3` on PATH. If a prerequisite is missing or Nsight fails to produce or export the report, Ultra warns and writes the CPU profile for the target PID. A target that cannot start produces a launch error. The duration limit and stop control apply to both timelines.
+CUDA capture applies to one launched executable. It requires a CUDA-capable GPU and Nsight Systems with SQLite and, on Windows, its bundled Python. Linux can also use `sqlite3` on PATH. If a prerequisite is missing or Nsight fails to produce or export the report, Ultra warns and writes the CPU profile for the target PID. A target that cannot start produces a launch error. The duration limit and stop control apply to both timelines. `--cuda` cannot be combined with `--paused`. With `--delay`, Nsight collects from the launch and Ultra keeps the GPU intervals of the CPU capture window.
+
+Ultra shows the kernels and memory copies that CUDA records one by one. A CUDA graph that Nsight traces as a whole (its default with a recent driver) does not appear on the GPU tracks or in the report.
 
 On Windows, Ultra starts the CUDA target without opening a separate console window. In raw and live console modes, Ultra forwards the application's standard output and error separately from Nsight's own messages. With Nsight Systems 2026.5.2 on Windows, some short-lived processes can finish without their console output reaching Ultra.
 
@@ -328,8 +330,9 @@ Usage: ultra profile [Options] <pid | -- execName arg0 arg1...>
                                conversion time and of the counter interrupts' cost in the profiled app. Linux records
                                the call chain of every sample.
       --paused               Launch the profiler paused and wait for SPACE or ENTER keys to be pressed.
-      --cuda                 Windows and Linux, launch only: show CUDA kernels and memory copies on GPU stream tracks using NVIDIA
-                               Nsight Systems. If CUDA capture is unavailable or report processing fails, keep the CPU profile.
+      --cuda                 Windows and Linux, launch only, not with --paused: show CUDA kernels and memory copies on GPU stream
+                               tracks using NVIDIA Nsight Systems. If CUDA capture is unavailable or report processing fails, keep
+                               the CPU profile.
       --delay=VALUE          Starts profiling after a specific delay (seconds). Default is 0s.
       --duration=VALUE       Run the profiler for a maximum duration (seconds). Default is 120s
       --keep-merged-etl-file Keep the merged ETL file. Without it (and without --nofilter) the ETL files are not merged:

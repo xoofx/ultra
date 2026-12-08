@@ -39,6 +39,20 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
     internal static UltraCudaCapture? TryCreate(UltraProfilerOptions options)
     {
         ValidateLaunch(options);
+        try
+        {
+            return Discover(options);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Finding Nsight or creating the control directory must not prevent the CPU profile.
+            (options.LogWarning ?? options.LogProgress)?.Invoke($"--cuda: {ex.Message} Continuing with CPU profiling.");
+            return null;
+        }
+    }
+
+    private static UltraCudaCapture? Discover(UltraProfilerOptions options)
+    {
         if (OperatingSystem.IsLinux())
         {
             var nsysPath = FindOnPath("nsys");
@@ -92,6 +106,9 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
     {
         if (options.ProgramPath is null || options.ProcessIds.Count != 0)
             throw new ArgumentException("--cuda requires launching one executable after --. CUDA PID attach is unsupported.");
+        // Nsight collects from the launch: a pause of any length would grow its report without bound.
+        if (options.Paused)
+            throw new ArgumentException("--cuda cannot be used with --paused: use --delay instead.");
     }
 
     private static string? FindOnPath(string name) => (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
@@ -333,6 +350,8 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
             File.Move(Path.Combine(_directory, "pending"), Path.Combine(_directory, "withdrawn"));
             return true;
         }
+        // Without "pending", the wrapper cannot claim the launch: only its "claimed" file means the target may run.
+        catch (FileNotFoundException) { return !File.Exists(Path.Combine(_directory, "claimed")); }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
     }
@@ -351,7 +370,7 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
         ThrowIfLaunchFailed();
         try
         {
-            await StopAsync().ConfigureAwait(false);
+            await StopAsync(token).ConfigureAwait(false);
             ThrowIfLaunchFailed();
             return await ReadReportAsync(start, end, baseName, token).ConfigureAwait(false);
         }
@@ -445,7 +464,7 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
         return null;
     }
 
-    private async Task StopAsync()
+    private async Task StopAsync(CancellationToken token = default)
     {
         if (_launcher is null || _finished) return;
         _finished = true;
@@ -453,7 +472,8 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
         // exit can also race the stop request: nsys then writes the report by itself.
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
             while (!_launcher.HasExited)
             {
                 try
@@ -467,7 +487,7 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
             throw new TimeoutException("Timed out stopping the Nsight Systems session.");
         }
@@ -479,6 +499,7 @@ internal sealed class UltraCudaCapture : IAsyncDisposable
             {
                 try
                 {
+                    // Detach even when the capture was cancelled: Nsight must not keep the target.
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                     await RunToolAsync(_nsys, ["shutdown", KeepTargetAlive, $"--session={_session}"], timeout.Token).ConfigureAwait(false);
                 }

@@ -352,6 +352,24 @@ public abstract class UltraProfiler : IDisposable
 
                 captureEnd = DateTime.UtcNow;
                 await runner.OnStop();
+
+                // After the profiling sessions stopped: the induced GC and the heap walk are not in the profile
+                if (ultraProfilerOptions.HeapSnapshot && !StopRequested)
+                {
+                    // The monitored process for CUDA can be nsys. The heap walk belongs to its target.
+                    using var cudaTarget = cuda?.OpenLiveTarget(captureEnd);
+                    List<Process> heapTargets = cuda is null ? processList : cudaTarget is null ? [] : [cudaTarget];
+                    foreach (var process in heapTargets)
+                    {
+                        // ..._pid_{pid}_heap.nettrace: the pid is the number before the postfix
+                        var pidPostfix = $"_pid_{process.Id}";
+                        var heapFile = $"{runner.BaseFileName}{(runner.BaseFileName.EndsWith(pidPostfix, StringComparison.Ordinal) ? "" : pidPostfix)}{UltraHeapSnapshot.FilePostfix}";
+                        if (await UltraHeapSnapshot.TakeAsync(process, heapFile, ultraProfilerOptions, CancellationToken))
+                        {
+                            heapSnapshotFiles.Add(heapFile);
+                        }
+                    }
+                }
             }
         }
         catch
@@ -370,33 +388,16 @@ public abstract class UltraProfiler : IDisposable
             throw new InvalidOperationException("CTRL+C requested");
         }
 
-        // CPU capture has succeeded. Optional report processing cannot invoke the runner's capture-error cleanup.
-        var cudaTrace = cuda is null ? null : await cuda.FinishAsync(captureStart, captureEnd, baseName, CancellationToken).ConfigureAwait(false);
-
-        // After the profiling sessions stopped: the induced GC and the heap walk are not in the profile
-        if (ultraProfilerOptions.HeapSnapshot && !StopRequested)
-        {
-            // The monitored process for CUDA was nsys. The heap walk belongs to its target.
-            using var cudaTarget = cuda?.OpenLiveTarget(captureEnd);
-            List<Process> heapTargets = cuda is null ? processList : cudaTarget is null ? [] : [cudaTarget];
-            foreach (var process in heapTargets)
-            {
-                // ..._pid_{pid}_heap.nettrace: the pid is the number before the postfix
-                var pidPostfix = $"_pid_{process.Id}";
-                var heapFile = $"{runner.BaseFileName}{(runner.BaseFileName.EndsWith(pidPostfix, StringComparison.Ordinal) ? "" : pidPostfix)}{UltraHeapSnapshot.FilePostfix}";
-                if (await UltraHeapSnapshot.TakeAsync(process, heapFile, ultraProfilerOptions, CancellationToken))
-                {
-                    heapSnapshotFiles.Add(heapFile);
-                }
-            }
-        }
-
+        // The CPU trace first (the Windows CLR rundown needs the target alive): exporting the Nsight report can take a while.
         var traceFiles = await runner.FinishFileToConvert();
 
         if (StopRequested)
         {
             throw new InvalidOperationException("CTRL+C requested");
         }
+
+        // CPU capture has succeeded. Optional report processing cannot invoke the runner's capture-error cleanup.
+        var cudaTrace = cuda is null ? null : await cuda.FinishAsync(captureStart, captureEnd, baseName, CancellationToken).ConfigureAwait(false);
 
         var jsonFinalFiles = new List<string>();
         List<int> capturedPids = cuda is null ? processList.Select(x => x.Id).ToList() : [cuda.TargetPid];
