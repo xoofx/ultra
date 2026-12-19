@@ -10,6 +10,8 @@ namespace Ultra.Core;
 /// <param name="FileName">The name of the trace file.</param>
 public readonly record struct UltraProfilerTraceFile(string FileName)
 {
+    internal UltraCudaTrace? CudaTrace { get; init; }
+
     /// <summary>
     /// Gets a value indicating whether the trace file is an ETL file.
     /// </summary>

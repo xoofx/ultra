@@ -19,6 +19,7 @@ Ultra is an advanced profiler for .NET and Native Applications available on Wind
 - Categorization of functions: 
   - `.NET`, `.NET JIT`, `.NET GC`, `.NET CLR`, `Native`, `Kernel`
 - .NET GC Memory track
+- **CUDA profiling on Windows and Linux** with NVIDIA Nsight Systems. Launch with `ultra profile --cuda -- dotnet MyApp.dll` on Linux or `ultra profile --cuda -- MyApp.exe` on Windows to see GPU kernels and memory copies alongside .NET CPU stacks.
 - JIT Compile Time Event Markers
   - See which function is getting compiled
 - GC Events Markers

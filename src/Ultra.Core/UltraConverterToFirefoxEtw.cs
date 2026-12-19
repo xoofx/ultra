@@ -85,6 +85,11 @@ internal class UltraConverterToFirefoxEtw : UltraConverterToFirefox
             var process = _traceLog.Processes.LastProcessWithID(processId);
 
             ConvertProcess(process);
+            if (TraceFiles[0].CudaTrace is { } cuda && cuda.ProcessId == processId)
+            {
+                cuda.AddTracks(ProfilerResult, process.Name, _traceLog.SessionStartTime);
+                _profileThreadIndex = ProfilerResult.Threads.Count;
+            }
         }
 
         if (_counterSources is not null)

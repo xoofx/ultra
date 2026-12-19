@@ -166,13 +166,21 @@ public abstract class UltraConverterToFirefox : IDisposable
 
     private static List<UltraProfilerTraceFile> PrepareTraceFiles(List<UltraProfilerTraceFile> traceFiles, UltraProfilerOptions options, List<int> processIds)
     {
+        var cudaFiles = traceFiles.Where(file => file.FileName.EndsWith(UltraCudaTrace.FileSuffix, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (cudaFiles.Count > 0)
+        {
+            traceFiles = traceFiles.Except(cudaFiles).ToList();
+            if (cudaFiles.Count != 1 || !traceFiles.Any(file => file.IsEtl || file.IsUltraPerf))
+                throw new ArgumentException("Supply one CUDA activity file with the ETL or Linux perf trace from the same capture.");
+            traceFiles[0] = traceFiles[0] with { CudaTrace = UltraCudaTrace.Read(cudaFiles[0].FileName) };
+        }
         var extension = GetExtension(traceFiles);
         if (extension == ".etl")
         {
             if (options.FastFilter)
             {
                 // Several ETL files (e.g. the unmerged kernel, user and rundown files of a profile) are read as one trace
-                return [new UltraProfilerTraceFile(UltraEtwFastFilter.Filter(traceFiles.Select(x => x.FileName).ToList(), processIds, options))];
+                return [traceFiles[0] with { FileName = UltraEtwFastFilter.Filter(traceFiles.Select(x => x.FileName).ToList(), processIds, options) }];
             }
 
             if (traceFiles.Count > 1)

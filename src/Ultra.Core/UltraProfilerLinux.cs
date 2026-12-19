@@ -158,7 +158,7 @@ internal sealed class UltraProfilerLinux : UltraProfiler
                 return Task.FromResult(files);
             },
 
-            OnFinalCleanup = () =>
+            OnFinalCleanup = _ =>
             {
                 if (!ultraProfilerOptions.KeepEtlIntermediateFiles && !ultraProfilerOptions.KeepMergedEtl)
                 {
@@ -208,7 +208,9 @@ internal sealed class UltraProfilerLinux : UltraProfiler
     private async Task StartProfilingProcess(int pid, string baseName, UltraProfilerOptions options)
     {
         if (!_processesStarted.Add(pid)) return;
-        WriteProcessSnapshot(pid);
+        // Nsight's shell will exec the requested program with this pid. Its current mappings belong
+        // to the shell. Perf records the executable's mappings as soon as the launch is released.
+        if (!TargetWaitingForExec) WriteProcessSnapshot(pid);
 
         // A non .NET process has no diagnostic port: the session then never connects and is cancelled at stop
         var session = new DiagnosticPortSession(pid, false, baseName, CancellationToken, options.LockContention);

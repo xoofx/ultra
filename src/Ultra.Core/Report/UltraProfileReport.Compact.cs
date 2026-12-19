@@ -67,7 +67,7 @@ public sealed partial class UltraProfileReport
 
     private void PrintCompact(ProfileMeta meta, Totals totals, Tally[] tallies, TextWriter o)
     {
-        var (cpuThreads, cpuLeaf, counters, threads, totalCpu) = totals;
+        var (cpuThreads, cpuLeaf, counters, threads, cudaStreams, totalCpu) = totals;
         var duration = DurationMs(meta);
         void Line(FormattableString text) => o.WriteLine(text.ToString(CultureInfo.InvariantCulture));
 
@@ -77,6 +77,7 @@ public sealed partial class UltraProfileReport
         if (ThreadFilter != null) Line($"thread filter: names containing \"{ThreadFilter}\" (GC lines: whole process)");
         var counterTracks = string.Join(", ", counters.OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => FormattableString.Invariant($"{x.Key} {x.Value.Tracks}")));
         var trackCounts = $"{Count(cpuThreads.Count, "cpu thread")}, {Count(counters.Values.Sum(x => x.Tracks), "counter track")}{(counters.Count > 0 ? ": " + counterTracks : "")}";
+        if (cudaStreams > 0) trackCounts += ", " + Count(cudaStreams, "CUDA stream");
         o.WriteLine(ThreadFilter != null ? FormattableString.Invariant($"tracks: {threads} in the file; in the filter: {trackCounts}") : FormattableString.Invariant($"tracks: {threads} ({trackCounts})"));
 
         o.WriteLine();

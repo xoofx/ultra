@@ -121,6 +121,8 @@ public class UltraProfilerOptions
     /// in place of the profiler, for example from another process that is not elevated. The function returns the started process,
     /// which must still be running. When set, <see cref="ConsoleMode"/>, <see cref="ProgramLogStdout"/> and <see cref="ProgramLogStderr"/>
     /// are not used: the output of the program is the responsibility of the function.
+    /// With <see cref="Cuda"/>, the function receives the Nsight Systems launcher instead (a hidden window style asks to start it
+    /// without a window): the profiler then reads the program's output itself, with <see cref="ConsoleMode"/> and the log callbacks.
     /// </summary>
     public Func<ProcessStartInfo, Task<Process>>? ProgramStarter { get; set; }
 
@@ -151,6 +153,12 @@ public class UltraProfilerOptions
     /// each wait a "Lock Contention" marker on the waiting thread, with the lock owner and, on Windows, the stack where it waited.
     /// </summary>
     public bool LockContention { get; set; }
+
+    /// <summary>Gets or sets whether to collect CUDA kernel and memory copy intervals with NVIDIA Nsight Systems
+    /// when launching one Windows or Linux application. Missing prerequisites and CUDA report errors allow CPU profiling to continue.
+    /// Keeping the CPU trace also keeps the Nsight report and CUDA activity file for later conversion.
+    /// Not compatible with <see cref="Paused"/>: Nsight collects from the launch of the application.</summary>
+    public bool Cuda { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether a GC heap snapshot of each .NET process is taken at the end of the profiling (see

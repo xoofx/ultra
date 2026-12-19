@@ -243,11 +243,11 @@ internal sealed class UltraProfilerEtw : UltraProfiler
                 return [new(etlFinalFile)];
             },
 
-            OnFinalCleanup = () =>
+            OnFinalCleanup = capturedPids =>
             {
                 if (unmergedFiles is not null)
                 {
-                    var filteredFile = UltraEtwFastFilter.GetFilteredFileName(unmergedFiles[0], processList.Select(x => x.Id));
+                    var filteredFile = UltraEtwFastFilter.GetFilteredFileName(unmergedFiles[0], capturedPids);
                     File.Delete(filteredFile);
                     File.Delete(UltraEtwFastFilter.GetCodeVersionsFileName(filteredFile));
                     if (!ultraProfilerOptions.KeepEtlIntermediateFiles)
@@ -267,7 +267,7 @@ internal sealed class UltraProfilerEtw : UltraProfiler
 
                     if (ultraProfilerOptions.FastFilter)
                     {
-                        var filteredFile = UltraEtwFastFilter.GetFilteredFileName(etlFinalFile, processList.Select(x => x.Id));
+                        var filteredFile = UltraEtwFastFilter.GetFilteredFileName(etlFinalFile, capturedPids);
                         File.Delete(filteredFile);
                         File.Delete(UltraEtwFastFilter.GetCodeVersionsFileName(filteredFile));
                     }
