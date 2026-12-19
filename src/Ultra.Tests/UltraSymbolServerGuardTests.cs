@@ -172,16 +172,15 @@ public class UltraSymbolServerGuardTests
     public async Task ADownloadThatHasStartedIsNotCut()
     {
         var servers = new FakeServers();
-        // the headers come inside the timeout, on the clock's path
-        servers.Hosts["has.test"] = async (request, token) =>
-        {
-            await Task.Delay(Short / 5, token);
-            return await FakeServers.Status(HttpStatusCode.OK)(request, token);
-        };
+        var headers = new TaskCompletionSource<HttpResponseMessage>();
+        servers.Hosts["has.test"] = (_, _) => headers.Task;
         var guard = new UltraSymbolServerGuard(Short, servers);
         using var client = new HttpMessageInvoker(guard);
 
-        using var response = await Get(client, "http://has.test/big.pdb");
+        // Let the guard start its timeout, then deliver headers without racing two timers on a busy runner.
+        var download = Get(client, "http://has.test/big.pdb");
+        headers.SetResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) });
+        using var response = await download;
         await Task.Delay(Short * 3);
         Assert.IsFalse(servers.LastToken.IsCancellationRequested, "the request was cancelled after its headers came");
         CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, await response.Content.ReadAsByteArrayAsync());
